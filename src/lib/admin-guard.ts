@@ -1,11 +1,17 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 
 import { getSession } from "./auth";
 import { db } from "./db";
 import { can, type Capability, type UserRole } from "./permissions";
 
-/** 读取当前登录者（含角色），未登录直接跳登录页 */
-export async function requireUser() {
+/**
+ * 请求内复用当前用户查询。
+ *
+ * 后台 layout 与页面可能在同一次 RSC 请求中分别执行鉴权；
+ * React cache 让它们共享同一次数据库读取，不跨请求缓存权限结果。
+ */
+export const requireUser = cache(async () => {
   const session = await getSession();
   if (!session) redirect("/login");
 
@@ -16,7 +22,7 @@ export async function requireUser() {
   if (!user) redirect("/login");
 
   return { ...user, role: user.role as UserRole };
-}
+});
 
 /** 后台：没有 admin.access 的一律回首页 */
 export async function requireAdmin() {
