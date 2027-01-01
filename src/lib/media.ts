@@ -31,10 +31,10 @@ export async function storeUpload(
 ): Promise<StoredUpload> {
   const hash = createHash("sha256").update(buffer).digest("hex");
 
-  const existing = await db.$queryRaw<MediaRow[]>\`
+  const existing = await db.$queryRaw<MediaRow[]>`
     SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
     FROM "Media" WHERE hash = ${hash} LIMIT 1
-  \`;
+  `;
 
   if (existing.length > 0) {
     const row = existing[0];
@@ -51,10 +51,10 @@ export async function storeUpload(
   const extension = extensionFor(mimeType) ?? "bin";
   const stored = await putObject(buildObjectKey(extension), buffer, mimeType, filename);
 
-  await db.$executeRaw\`
+  await db.$executeRaw`
     INSERT INTO "Media" ("id", "hash", "key", "url", "filename", "mimeType", "size", "uploadedById", "createdAt")
     VALUES (${randomUUID()}, ${hash}, ${stored.key}, ${stored.url}, ${stored.filename}, ${mimeType}, ${stored.size}, ${uploadedById ?? null}, NOW())
-  \`;
+  `;
 
   return {
     url: stored.url,
@@ -109,10 +109,10 @@ export type MediaStats = {
 export async function scanMedia(): Promise<{ stats: MediaStats; orphans: MediaRow[]; rows: MediaRow[] }> {
   const [referenced, rows] = await Promise.all([
     collectReferencedUrls(),
-    db.$queryRaw<MediaRow[]>\`
+    db.$queryRaw<MediaRow[]>`
       SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
       FROM "Media" ORDER BY "createdAt" DESC
-    \`,
+    `,
   ]);
 
   const orphans = rows.filter((row) => !referenced.has(row.url));
@@ -133,7 +133,7 @@ export async function cleanupOrphans(): Promise<number> {
 
   for (const row of orphans) {
     await deleteObject(row.key);
-    await db.$executeRaw\`DELETE FROM "Media" WHERE id = ${row.id}\`;
+    await db.$executeRaw`DELETE FROM "Media" WHERE id = ${row.id}`;
   }
 
   return orphans.length;
