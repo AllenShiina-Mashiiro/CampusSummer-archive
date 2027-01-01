@@ -3,13 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db";
 import { buildObjectKey, deleteObject, extensionFor, putObject } from "./storage";
 
-/**
- * 媒体库：按内容哈希去重 + 引用扫描清理孤儿文件。
- *
- * 用原生 SQL 访问 Media 表：当前环境的 prisma generate 被锁住的引擎 DLL 挡住，
- * 表已建好，raw 查询不受影响；等 generate 恢复后可切回类型化写法。
- */
-
 export type MediaRow = {
   id: string;
   hash: string;
@@ -27,11 +20,9 @@ export type StoredUpload = {
   size: number;
   mimeType: string;
   filename: string;
-  /** true 表示命中已有文件，没有重复存储 */
   deduped: boolean;
 };
 
-/** 上传并存档；内容相同的文件直接复用 */
 export async function storeUpload(
   buffer: Buffer,
   mimeType: string,
@@ -70,36 +61,38 @@ export async function storeUpload(
     key: stored.key,
     size: stored.size,
     mimeType,
-    filename: stored.filename,
+    filename,
     deduped: false,
   };
 }
 
-/** 收集全站被引用的图片地址 */
+/** 四类引用数据互不依赖，并行读取，减少数据库跨区时串行网络往返。 */
 export async function collectReferencedUrls(): Promise<Set<string>> {
+  const [games, docs, users, settings] = await Promise.all([
+    db.game.findMany({ select: { coverUrl: true, screenshots: true } }),
+    db.doc.findMany({ select: { coverUrl: true, content: true } }),
+    db.user.findMany({ select: { avatarUrl: true } }),
+    db.siteSetting.findMany({ select: { value: true } }),
+  ]);
+
   const urls = new Set<string>();
 
-  const games = await db.game.findMany({ select: { coverUrl: true, screenshots: true } });
   for (const game of games) {
     if (game.coverUrl) urls.add(game.coverUrl);
     for (const shot of game.screenshots) urls.add(shot);
   }
 
-  const docs = await db.doc.findMany({ select: { coverUrl: true, content: true } });
   for (const doc of docs) {
     if (doc.coverUrl) urls.add(doc.coverUrl);
-    // 正文里的 Markdown 图片：把 /uploads/... 抽出来
     for (const match of doc.content.matchAll(/\/uploads\/[^\s)"']+/g)) {
       urls.add(match[0]);
     }
   }
 
-  const users = await db.user.findMany({ select: { avatarUrl: true } });
   for (const user of users) {
     if (user.avatarUrl) urls.add(user.avatarUrl);
   }
 
-  const settings = await db.siteSetting.findMany();
   for (const row of settings) {
     if (row.value.startsWith("/uploads/") || row.value.startsWith("http")) urls.add(row.value);
   }
@@ -113,14 +106,14 @@ export type MediaStats = {
   orphans: number;
 };
 
-/** 统计 + 列出未被引用的文件 */
 export async function scanMedia(): Promise<{ stats: MediaStats; orphans: MediaRow[]; rows: MediaRow[] }> {
-  const referenced = await collectReferencedUrls();
-
-  const rows = await db.$queryRaw<MediaRow[]>`
-    SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
-    FROM "Media" ORDER BY "createdAt" DESC
-  `;
+  const [referenced, rows] = await Promise.all([
+    collectReferencedUrls(),
+    db.$queryRaw<MediaRow[]>`
+      SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
+      FROM "Media" ORDER BY "createdAt" DESC
+    `,
+  ]);
 
   const orphans = rows.filter((row) => !referenced.has(row.url));
 
@@ -135,7 +128,6 @@ export async function scanMedia(): Promise<{ stats: MediaStats; orphans: MediaRo
   };
 }
 
-/** 删除所有孤儿文件（数据库记录 + 实际文件） */
 export async function cleanupOrphans(): Promise<number> {
   const { orphans } = await scanMedia();
 

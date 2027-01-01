@@ -192,9 +192,12 @@ export async function getLatestGames(take = 8, excludeTags: string[] = [], exclu
   cacheTag("games");
 
   const games = await db.game.findMany({
-    where: excludeTags.length
-      ? { NOT: { tags: { some: { tag: { slug: { in: excludeTags } } } } } }
-      : undefined,
+    where: {
+      ...(excludeTags.length
+        ? { NOT: { tags: { some: { tag: { slug: { in: excludeTags } } } } } }
+        : {}),
+      ...(excludeIds.length ? { id: { notIn: excludeIds } } : {}),
+    },
     select: cardSelect,
     orderBy: { resourceUpdatedAt: "desc" },
     take,

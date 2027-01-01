@@ -164,18 +164,47 @@ export async function cacheDel(key: string): Promise<void> {
   await (await driver()).del(key);
 }
 
-/** 读缓存，未命中则执行 loader 并回填 */
+/**
+ * 同一进程内相同 key 的并发请求共享一次 loader，避免缓存刚过期时同时打到数据库。
+ * 缓存服务异常时绕过缓存；业务 loader 自身的异常仍会正常抛出。
+ */
+const globalForCacheFlight = globalThis as unknown as {
+  __cacheInFlight?: Map<string, Promise<unknown>>;
+};
+
 export async function cached<T>(
   key: string,
   ttlSeconds: number,
   loader: () => Promise<T>,
 ): Promise<T> {
-  const hit = await cacheGet<T>(key);
-  if (hit !== null) return hit;
+  const inFlight = (globalForCacheFlight.__cacheInFlight ??= new Map());
+  const existing = inFlight.get(key);
+  if (existing) return existing as Promise<T>;
 
-  const value = await loader();
-  await cacheSet(key, value, ttlSeconds);
-  return value;
+  const pending = (async () => {
+    try {
+      let hit: T | null = null;
+      try {
+        hit = await cacheGet<T>(key);
+      } catch {
+        // Redis 暂时不可用时绕过缓存
+      }
+      if (hit !== null) return hit;
+
+      const value = await loader();
+      try {
+        await cacheSet(key, value, ttlSeconds);
+      } catch {
+        // 回填失败不影响业务结果
+      }
+      return value;
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+
+  inFlight.set(key, pending);
+  return pending;
 }
 
 /** 计数器自增（Redis INCRBY / 内存实现），用于阅读量与登录限流 */

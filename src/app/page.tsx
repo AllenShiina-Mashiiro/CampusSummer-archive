@@ -193,8 +193,11 @@ function QuickLinks() {
 }
 
 async function LatestGames() {
-  const blocked = await getBlockedTagSlugs();
-  const blockedGames = await getBlockedGameIds();
+  // 两份屏蔽规则互不依赖，并行读取，减少首页列表的串行等待。
+  const [blocked, blockedGames] = await Promise.all([
+    getBlockedTagSlugs(),
+    getBlockedGameIds(),
+  ]);
   const games = await getLatestGames(8, blocked, blockedGames);
   return <GameGrid games={games} />;
 }
