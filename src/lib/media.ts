@@ -40,10 +40,10 @@ export async function storeUpload(
 ): Promise<StoredUpload> {
   const hash = createHash("sha256").update(buffer).digest("hex");
 
-  const existing = await db.$queryRaw<MediaRow[]>`
+  const existing = await db.$queryRaw<MediaRow[]>\`
     SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
     FROM "Media" WHERE hash = ${hash} LIMIT 1
-  `;
+  \`;
 
   if (existing.length > 0) {
     const row = existing[0];
@@ -60,10 +60,10 @@ export async function storeUpload(
   const extension = extensionFor(mimeType) ?? "bin";
   const stored = await putObject(buildObjectKey(extension), buffer, mimeType, filename);
 
-  await db.$executeRaw`
+  await db.$executeRaw\`
     INSERT INTO "Media" ("id", "hash", "key", "url", "filename", "mimeType", "size", "uploadedById", "createdAt")
     VALUES (${randomUUID()}, ${hash}, ${stored.key}, ${stored.url}, ${stored.filename}, ${mimeType}, ${stored.size}, ${uploadedById ?? null}, NOW())
-  `;
+  \`;
 
   return {
     url: stored.url,
@@ -75,31 +75,37 @@ export async function storeUpload(
   };
 }
 
-/** 收集全站被引用的图片地址 */
+/**
+ * 收集全站被引用的图片地址。
+ * 四类数据互不依赖，并行读取，避免数据库跨区时逐次累加网络往返延迟。
+ */
 export async function collectReferencedUrls(): Promise<Set<string>> {
+  const [games, docs, users, settings] = await Promise.all([
+    db.game.findMany({ select: { coverUrl: true, screenshots: true } }),
+    db.doc.findMany({ select: { coverUrl: true, content: true } }),
+    db.user.findMany({ select: { avatarUrl: true } }),
+    db.siteSetting.findMany({ select: { value: true } }),
+  ]);
+
   const urls = new Set<string>();
 
-  const games = await db.game.findMany({ select: { coverUrl: true, screenshots: true } });
   for (const game of games) {
     if (game.coverUrl) urls.add(game.coverUrl);
     for (const shot of game.screenshots) urls.add(shot);
   }
 
-  const docs = await db.doc.findMany({ select: { coverUrl: true, content: true } });
   for (const doc of docs) {
     if (doc.coverUrl) urls.add(doc.coverUrl);
     // 正文里的 Markdown 图片：把 /uploads/... 抽出来
-    for (const match of doc.content.matchAll(/\/uploads\/[^\s)"']+/g)) {
+    for (const match of doc.content.matchAll(/\\/uploads\\/[^\\s)"']+/g)) {
       urls.add(match[0]);
     }
   }
 
-  const users = await db.user.findMany({ select: { avatarUrl: true } });
   for (const user of users) {
     if (user.avatarUrl) urls.add(user.avatarUrl);
   }
 
-  const settings = await db.siteSetting.findMany();
   for (const row of settings) {
     if (row.value.startsWith("/uploads/") || row.value.startsWith("http")) urls.add(row.value);
   }
@@ -115,12 +121,13 @@ export type MediaStats = {
 
 /** 统计 + 列出未被引用的文件 */
 export async function scanMedia(): Promise<{ stats: MediaStats; orphans: MediaRow[]; rows: MediaRow[] }> {
-  const referenced = await collectReferencedUrls();
-
-  const rows = await db.$queryRaw<MediaRow[]>`
-    SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
-    FROM "Media" ORDER BY "createdAt" DESC
-  `;
+  const [referenced, rows] = await Promise.all([
+    collectReferencedUrls(),
+    db.$queryRaw<MediaRow[]>\`
+      SELECT id, hash, key, url, filename, "mimeType" AS mimetype, size, "createdAt" AS createdat
+      FROM "Media" ORDER BY "createdAt" DESC
+    \`,
+  ]);
 
   const orphans = rows.filter((row) => !referenced.has(row.url));
 
@@ -141,7 +148,7 @@ export async function cleanupOrphans(): Promise<number> {
 
   for (const row of orphans) {
     await deleteObject(row.key);
-    await db.$executeRaw`DELETE FROM "Media" WHERE id = ${row.id}`;
+    await db.$executeRaw\`DELETE FROM "Media" WHERE id = ${row.id}\`;
   }
 
   return orphans.length;
